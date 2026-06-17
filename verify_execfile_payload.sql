@@ -1,0 +1,14 @@
+drop database codex_exec_verify;
+create database codex_exec_verify;
+use codex_exec_verify;
+show databases;
+create table account(id int, name char(8) unique, primary key(id));
+insert into account values(1, "tom");
+insert into account values(1, "jack");
+insert into account values(2, "tom");
+select * from account;
+begin;
+commit;
+rollback;
+drop table account;
+drop database codex_exec_verify;

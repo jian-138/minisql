@@ -1,7 +1,11 @@
 bin/
 build/
+build-mingw/
+build-wsl/
 dbfiles/
 datas/
+databases/
+syntax_tree_*.txt
 .vscode/
 .idea/
 cmake-build-debug/

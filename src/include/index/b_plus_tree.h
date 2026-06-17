@@ -29,6 +29,8 @@ class BPlusTree {
   explicit BPlusTree(index_id_t index_id, BufferPoolManager *buffer_pool_manager, const KeyManager &comparator,
                      int leaf_max_size = UNDEFINED_SIZE, int internal_max_size = UNDEFINED_SIZE);
 
+  ~BPlusTree();
+
   // Returns true if this B+ tree has no keys and values.
   bool IsEmpty() const;
 
@@ -57,7 +59,7 @@ class BPlusTree {
   void Destroy(page_id_t current_page_id = INVALID_PAGE_ID);
 
   void PrintTree(std::ofstream &out, Schema *schema) {
-    if (IsEmpty()) {
+    if (IsEmpty() || root_page_id_ == INVALID_PAGE_ID) {
       return;
     }
     out << "digraph G {" << std::endl;

@@ -1,0 +1,11 @@
+use codex_verify_20260617;
+show tables;
+show indexes;
+select * from student where id = 1;
+select * from student where score = 99.5;
+delete from student where id = 1;
+select * from student where id = 1;
+drop index idx_score;
+drop table student;
+drop database codex_verify_20260617;
+quit;

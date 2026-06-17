@@ -43,7 +43,8 @@ uint32_t IndexMetadata::SerializeTo(char *buf) const {
  * TODO: Student Implement
  */
 uint32_t IndexMetadata::GetSerializedSize() const {
-  return 0;
+  return sizeof(uint32_t) + sizeof(index_id_t) + MACH_STR_SERIALIZED_SIZE(index_name_) + sizeof(table_id_t) +
+         sizeof(uint32_t) + sizeof(uint32_t) * key_map_.size();
 }
 
 uint32_t IndexMetadata::DeserializeFrom(char *buf, IndexMetadata *&index_meta) {

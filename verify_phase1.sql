@@ -1,0 +1,15 @@
+drop database codex_verify_20260617;
+create database codex_verify_20260617;
+use codex_verify_20260617;
+create table student(id int, name char(20) unique, score float, primary key(id));
+show tables;
+show indexes;
+insert into student values(1, "alice", 95.5);
+insert into student values(2, "bob", 88.0);
+insert into student values(3, "carol", 77.5);
+select * from student;
+create index idx_score on student(score);
+show indexes;
+update student set score = 99.5 where id = 2;
+select * from student where score = 99.5;
+quit;

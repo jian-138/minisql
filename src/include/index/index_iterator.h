@@ -31,7 +31,6 @@ class IndexIterator {
   LeafPage *page{nullptr};
   int item_index{0};
   BufferPoolManager *buffer_pool_manager{nullptr};
-  // add your own private member variables here
 };
 
 #endif  // MINISQL_INDEX_ITERATOR_H

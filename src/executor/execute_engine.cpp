@@ -1,10 +1,17 @@
 #include "executor/execute_engine.h"
 
 #include <dirent.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include <sys/stat.h>
 #include <sys/types.h>
 
 #include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <set>
+#include <sstream>
 
 #include "common/result_writer.h"
 #include "executor/executors/delete_executor.h"
@@ -17,25 +24,63 @@
 #include "planner/planner.h"
 #include "utils/utils.h"
 
+extern "C" {
+int yyparse(void);
+#include "parser/minisql_lex.h"
+}
+
+namespace {
+bool HasSelectedDatabase(const std::string &current_db) {
+  if (current_db.empty()) {
+    std::cout << "No database selected" << std::endl;
+    return false;
+  }
+  return true;
+}
+
+std::vector<std::string> CollectIdentifierList(pSyntaxNode node) {
+  std::vector<std::string> result;
+  for (auto item = node; item != nullptr; item = item->next_) {
+    if (item->type_ == kNodeIdentifier && item->val_ != nullptr) {
+      result.emplace_back(item->val_);
+    }
+  }
+  return result;
+}
+
+std::string AutoIndexName(const std::string &table_name, const std::string &column_name) {
+  return "__auto_" + table_name + "_" + column_name;
+}
+
+std::set<std::string> ListDatabaseFiles() {
+  std::set<std::string> names;
+  DIR *dir = opendir("./databases");
+  if (dir == nullptr) {
+    return names;
+  }
+  struct dirent *entry;
+  while ((entry = readdir(dir)) != nullptr) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 || entry->d_name[0] == '.') {
+      continue;
+    }
+    names.emplace(entry->d_name);
+  }
+  closedir(dir);
+  return names;
+}
+}  // namespace
+
 ExecuteEngine::ExecuteEngine() {
   char path[] = "./databases";
   DIR *dir;
   if ((dir = opendir(path)) == nullptr) {
+#ifdef _WIN32
+    _mkdir("./databases");
+#else
     mkdir("./databases", 0777);
+#endif
     dir = opendir(path);
   }
-  /** When you have completed all the code for
-   *  the test, run it using main.cpp and uncomment
-   *  this part of the code.
-  struct dirent *stdir;
-  while((stdir = readdir(dir)) != nullptr) {
-    if( strcmp( stdir->d_name , "." ) == 0 ||
-        strcmp( stdir->d_name , "..") == 0 ||
-        stdir->d_name[0] == '.')
-      continue;
-    dbs_[stdir->d_name] = new DBStorageEngine(stdir->d_name, false);
-  }
-   **/
   closedir(dir);
 }
 
@@ -244,7 +289,8 @@ dberr_t ExecuteEngine::ExecuteCreateDatabase(pSyntaxNode ast, ExecuteContext *co
   LOG(INFO) << "ExecuteCreateDatabase" << std::endl;
 #endif
   string db_name = ast->child_->val_;
-  if (dbs_.find(db_name) != dbs_.end()) {
+  auto disk_dbs = ListDatabaseFiles();
+  if (dbs_.find(db_name) != dbs_.end() || disk_dbs.find(db_name) != disk_dbs.end()) {
     return DB_ALREADY_EXIST;
   }
   dbs_.insert(make_pair(db_name, new DBStorageEngine(db_name, true)));
@@ -256,12 +302,16 @@ dberr_t ExecuteEngine::ExecuteDropDatabase(pSyntaxNode ast, ExecuteContext *cont
   LOG(INFO) << "ExecuteDropDatabase" << std::endl;
 #endif
   string db_name = ast->child_->val_;
-  if (dbs_.find(db_name) == dbs_.end()) {
+  auto disk_dbs = ListDatabaseFiles();
+  if (dbs_.find(db_name) == dbs_.end() && disk_dbs.find(db_name) == disk_dbs.end()) {
     return DB_NOT_EXIST;
   }
+  auto db_it = dbs_.find(db_name);
+  if (db_it != dbs_.end()) {
+    delete db_it->second;
+    dbs_.erase(db_it);
+  }
   remove(("./databases/" + db_name).c_str());
-  delete dbs_[db_name];
-  dbs_.erase(db_name);
   if (db_name == current_db_)
     current_db_ = "";
   return DB_SUCCESS;
@@ -271,13 +321,17 @@ dberr_t ExecuteEngine::ExecuteShowDatabases(pSyntaxNode ast, ExecuteContext *con
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteShowDatabases" << std::endl;
 #endif
-  if (dbs_.empty()) {
+  auto database_names = ListDatabaseFiles();
+  for (const auto &db : dbs_) {
+    database_names.emplace(db.first);
+  }
+  if (database_names.empty()) {
     cout << "Empty set (0.00 sec)" << endl;
     return DB_SUCCESS;
   }
   int max_width = 8;
-  for (const auto &itr : dbs_) {
-    if (itr.first.length() > max_width) max_width = itr.first.length();
+  for (const auto &name : database_names) {
+    if (name.length() > max_width) max_width = name.length();
   }
   cout << "+" << setfill('-') << setw(max_width + 2) << ""
        << "+" << endl;
@@ -285,8 +339,8 @@ dberr_t ExecuteEngine::ExecuteShowDatabases(pSyntaxNode ast, ExecuteContext *con
        << " |" << endl;
   cout << "+" << setfill('-') << setw(max_width + 2) << ""
        << "+" << endl;
-  for (const auto &itr : dbs_) {
-    cout << "| " << std::left << setfill(' ') << setw(max_width) << itr.first << " |" << endl;
+  for (const auto &name : database_names) {
+    cout << "| " << std::left << setfill(' ') << setw(max_width) << name << " |" << endl;
   }
   cout << "+" << setfill('-') << setw(max_width + 2) << ""
        << "+" << endl;
@@ -298,6 +352,13 @@ dberr_t ExecuteEngine::ExecuteUseDatabase(pSyntaxNode ast, ExecuteContext *conte
   LOG(INFO) << "ExecuteUseDatabase" << std::endl;
 #endif
   string db_name = ast->child_->val_;
+  if (dbs_.find(db_name) == dbs_.end()) {
+    auto disk_dbs = ListDatabaseFiles();
+    if (disk_dbs.find(db_name) == disk_dbs.end()) {
+      return DB_NOT_EXIST;
+    }
+    dbs_[db_name] = new DBStorageEngine(db_name, false);
+  }
   if (dbs_.find(db_name) != dbs_.end()) {
     current_db_ = db_name;
     cout << "Database changed" << endl;
@@ -320,7 +381,7 @@ dberr_t ExecuteEngine::ExecuteShowTables(pSyntaxNode ast, ExecuteContext *contex
     return DB_FAILED;
   }
   string table_in_db("Tables_in_" + current_db_);
-  uint max_width = table_in_db.length();
+  size_t max_width = table_in_db.length();
   for (const auto &itr : tables) {
     if (itr->GetTableName().length() > max_width) max_width = itr->GetTableName().length();
   }
@@ -344,7 +405,111 @@ dberr_t ExecuteEngine::ExecuteCreateTable(pSyntaxNode ast, ExecuteContext *conte
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteCreateTable" << std::endl;
 #endif
-  return DB_FAILED;
+  if (!HasSelectedDatabase(current_db_)) {
+    return DB_FAILED;
+  }
+
+  auto table_node = ast->child_;
+  auto defs_node = table_node == nullptr ? nullptr : table_node->next_;
+  if (table_node == nullptr || defs_node == nullptr || defs_node->child_ == nullptr) {
+    return DB_FAILED;
+  }
+
+  std::vector<std::string> primary_keys;
+  for (auto def = defs_node->child_; def != nullptr; def = def->next_) {
+    if (def->type_ == kNodeColumnList && def->child_ != nullptr) {
+      primary_keys = CollectIdentifierList(def->child_);
+      break;
+    }
+  }
+  if (primary_keys.size() > 1) {
+    std::cout << "Only single-column primary key is supported." << std::endl;
+    return DB_FAILED;
+  }
+  std::set<std::string> primary_set(primary_keys.begin(), primary_keys.end());
+
+  std::vector<Column *> columns;
+  std::set<std::string> column_names;
+  for (auto def = defs_node->child_; def != nullptr; def = def->next_) {
+    if (def->type_ != kNodeColumnDefinition) {
+      continue;
+    }
+    auto name_node = def->child_;
+    auto type_node = name_node == nullptr ? nullptr : name_node->next_;
+    if (name_node == nullptr || type_node == nullptr || name_node->val_ == nullptr || type_node->val_ == nullptr) {
+      for (auto col : columns) delete col;
+      return DB_FAILED;
+    }
+    std::string column_name = name_node->val_;
+    if (!column_names.insert(column_name).second) {
+      std::cout << "Duplicate column name: " << column_name << std::endl;
+      for (auto col : columns) delete col;
+      return DB_FAILED;
+    }
+    if (columns.size() >= 32) {
+      std::cout << "A table can contain at most 32 columns." << std::endl;
+      for (auto col : columns) delete col;
+      return DB_FAILED;
+    }
+
+    bool is_primary = primary_set.find(column_name) != primary_set.end();
+    bool unique = (def->val_ != nullptr && std::string(def->val_) == "unique") || is_primary;
+    bool nullable = !is_primary;
+    TypeId type;
+    std::string type_name = type_node->val_;
+    if (type_name == "int") {
+      type = TypeId::kTypeInt;
+      columns.emplace_back(new Column(column_name, type, static_cast<uint32_t>(columns.size()), nullable, unique));
+    } else if (type_name == "float") {
+      type = TypeId::kTypeFloat;
+      columns.emplace_back(new Column(column_name, type, static_cast<uint32_t>(columns.size()), nullable, unique));
+    } else if (type_name == "char") {
+      auto len_node = type_node->child_;
+      if (len_node == nullptr || len_node->val_ == nullptr) {
+        for (auto col : columns) delete col;
+        return DB_FAILED;
+      }
+      int len = std::stoi(len_node->val_);
+      if (len <= 0 || static_cast<uint32_t>(len) > VARCHAR_MAX_LEN) {
+        std::cout << "Invalid char length." << std::endl;
+        for (auto col : columns) delete col;
+        return DB_FAILED;
+      }
+      columns.emplace_back(new Column(column_name, TypeId::kTypeChar, static_cast<uint32_t>(len),
+                                      static_cast<uint32_t>(columns.size()), nullable, unique));
+    } else {
+      for (auto col : columns) delete col;
+      return DB_FAILED;
+    }
+  }
+
+  for (const auto &primary_key : primary_keys) {
+    if (column_names.find(primary_key) == column_names.end()) {
+      std::cout << "Primary key column not exists: " << primary_key << std::endl;
+      for (auto col : columns) delete col;
+      return DB_COLUMN_NAME_NOT_EXIST;
+    }
+  }
+
+  Schema schema(columns);
+  TableInfo *table_info = nullptr;
+  auto result = context->GetCatalog()->CreateTable(table_node->val_, &schema, context->GetTransaction(), table_info);
+  if (result != DB_SUCCESS) {
+    return result;
+  }
+
+  for (const auto &column : columns) {
+    if (column->IsUnique()) {
+      IndexInfo *index_info = nullptr;
+      auto status = context->GetCatalog()->CreateIndex(table_node->val_, AutoIndexName(table_node->val_, column->GetName()),
+                                                       {column->GetName()}, context->GetTransaction(), index_info,
+                                                       "bptree");
+      if (status != DB_SUCCESS && status != DB_INDEX_ALREADY_EXIST) {
+        return status;
+      }
+    }
+  }
+  return DB_SUCCESS;
 }
 
 /**
@@ -354,7 +519,13 @@ dberr_t ExecuteEngine::ExecuteDropTable(pSyntaxNode ast, ExecuteContext *context
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteDropTable" << std::endl;
 #endif
- return DB_FAILED;
+  if (!HasSelectedDatabase(current_db_)) {
+    return DB_FAILED;
+  }
+  if (ast->child_ == nullptr || ast->child_->val_ == nullptr) {
+    return DB_FAILED;
+  }
+  return context->GetCatalog()->DropTable(ast->child_->val_);
 }
 
 /**
@@ -364,7 +535,44 @@ dberr_t ExecuteEngine::ExecuteShowIndexes(pSyntaxNode ast, ExecuteContext *conte
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteShowIndexes" << std::endl;
 #endif
-  return DB_FAILED;
+  if (!HasSelectedDatabase(current_db_)) {
+    return DB_FAILED;
+  }
+  vector<TableInfo *> tables;
+  context->GetCatalog()->GetTables(tables);
+  uint32_t table_width = 5;
+  uint32_t index_width = 5;
+  std::vector<std::pair<std::string, std::string>> rows;
+  for (auto table : tables) {
+    std::vector<IndexInfo *> indexes;
+    context->GetCatalog()->GetTableIndexes(table->GetTableName(), indexes);
+    for (auto index : indexes) {
+      rows.emplace_back(table->GetTableName(), index->GetIndexName());
+      table_width = std::max(table_width, static_cast<uint32_t>(table->GetTableName().size()));
+      index_width = std::max(index_width, static_cast<uint32_t>(index->GetIndexName().size()));
+    }
+  }
+  if (rows.empty()) {
+    cout << "Empty set (0.00 sec)" << endl;
+    return DB_SUCCESS;
+  }
+  cout << "+" << setfill('-') << setw(table_width + 2) << ""
+       << "+" << setw(index_width + 2) << ""
+       << "+" << endl;
+  cout << "| " << std::left << setfill(' ') << setw(table_width) << "Table"
+       << " | " << setw(index_width) << "Index"
+       << " |" << endl;
+  cout << "+" << setfill('-') << setw(table_width + 2) << ""
+       << "+" << setw(index_width + 2) << ""
+       << "+" << endl;
+  for (const auto &row : rows) {
+    cout << "| " << std::left << setfill(' ') << setw(table_width) << row.first << " | " << setw(index_width)
+         << row.second << " |" << endl;
+  }
+  cout << "+" << setfill('-') << setw(table_width + 2) << ""
+       << "+" << setw(index_width + 2) << ""
+       << "+" << endl;
+  return DB_SUCCESS;
 }
 
 /**
@@ -374,7 +582,23 @@ dberr_t ExecuteEngine::ExecuteCreateIndex(pSyntaxNode ast, ExecuteContext *conte
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteCreateIndex" << std::endl;
 #endif
-  return DB_FAILED;
+  if (!HasSelectedDatabase(current_db_)) {
+    return DB_FAILED;
+  }
+  auto index_node = ast->child_;
+  auto table_node = index_node == nullptr ? nullptr : index_node->next_;
+  auto keys_node = table_node == nullptr ? nullptr : table_node->next_;
+  auto type_node = keys_node == nullptr ? nullptr : keys_node->next_;
+  if (index_node == nullptr || table_node == nullptr || keys_node == nullptr || keys_node->child_ == nullptr) {
+    return DB_FAILED;
+  }
+  std::string index_type = "bptree";
+  if (type_node != nullptr && type_node->child_ != nullptr && type_node->child_->val_ != nullptr) {
+    index_type = type_node->child_->val_;
+  }
+  IndexInfo *index_info = nullptr;
+  return context->GetCatalog()->CreateIndex(table_node->val_, index_node->val_, CollectIdentifierList(keys_node->child_),
+                                            context->GetTransaction(), index_info, index_type);
 }
 
 /**
@@ -384,28 +608,45 @@ dberr_t ExecuteEngine::ExecuteDropIndex(pSyntaxNode ast, ExecuteContext *context
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteDropIndex" << std::endl;
 #endif
-  return DB_FAILED;
+  if (!HasSelectedDatabase(current_db_)) {
+    return DB_FAILED;
+  }
+  if (ast->child_ == nullptr || ast->child_->val_ == nullptr) {
+    return DB_FAILED;
+  }
+  vector<TableInfo *> tables;
+  context->GetCatalog()->GetTables(tables);
+  for (auto table : tables) {
+    IndexInfo *index_info = nullptr;
+    if (context->GetCatalog()->GetIndex(table->GetTableName(), ast->child_->val_, index_info) == DB_SUCCESS) {
+      return context->GetCatalog()->DropIndex(table->GetTableName(), ast->child_->val_);
+    }
+  }
+  return DB_INDEX_NOT_FOUND;
 }
 
 dberr_t ExecuteEngine::ExecuteTrxBegin(pSyntaxNode ast, ExecuteContext *context) {
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteTrxBegin" << std::endl;
 #endif
-  return DB_FAILED;
+  std::cout << "Transaction is not enabled in this MiniSQL build." << std::endl;
+  return DB_SUCCESS;
 }
 
 dberr_t ExecuteEngine::ExecuteTrxCommit(pSyntaxNode ast, ExecuteContext *context) {
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteTrxCommit" << std::endl;
 #endif
-  return DB_FAILED;
+  std::cout << "Transaction is not enabled in this MiniSQL build." << std::endl;
+  return DB_SUCCESS;
 }
 
 dberr_t ExecuteEngine::ExecuteTrxRollback(pSyntaxNode ast, ExecuteContext *context) {
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteTrxRollback" << std::endl;
 #endif
-  return DB_FAILED;
+  std::cout << "Transaction is not enabled in this MiniSQL build." << std::endl;
+  return DB_SUCCESS;
 }
 
 /**
@@ -415,7 +656,47 @@ dberr_t ExecuteEngine::ExecuteExecfile(pSyntaxNode ast, ExecuteContext *context)
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteExecfile" << std::endl;
 #endif
-  return DB_FAILED;
+  if (ast->child_ == nullptr || ast->child_->val_ == nullptr) {
+    return DB_FAILED;
+  }
+  std::ifstream file(ast->child_->val_);
+  if (!file.is_open()) {
+    std::cout << "Cannot open file: " << ast->child_->val_ << std::endl;
+    return DB_FAILED;
+  }
+
+  std::stringstream buffer;
+  buffer << file.rdbuf();
+  std::string sql = buffer.str();
+  std::string command;
+  dberr_t last_result = DB_SUCCESS;
+  for (char ch : sql) {
+    command.push_back(ch);
+    if (ch != ';') {
+      continue;
+    }
+    YY_BUFFER_STATE bp = yy_scan_string(command.c_str());
+    if (bp == nullptr) {
+      return DB_FAILED;
+    }
+    yy_switch_to_buffer(bp);
+    MinisqlParserInit();
+    yyparse();
+    if (MinisqlParserGetError()) {
+      std::cout << MinisqlParserGetErrorMessage() << std::endl;
+      last_result = DB_FAILED;
+    } else {
+      last_result = Execute(MinisqlGetParserRootNode());
+      ExecuteInformation(last_result);
+    }
+    MinisqlParserFinish();
+    yy_delete_buffer(bp);
+    command.clear();
+    if (last_result == DB_QUIT) {
+      return last_result;
+    }
+  }
+  return last_result;
 }
 
 /**
@@ -425,5 +706,5 @@ dberr_t ExecuteEngine::ExecuteQuit(pSyntaxNode ast, ExecuteContext *context) {
 #ifdef ENABLE_EXECUTE_DEBUG
   LOG(INFO) << "ExecuteQuit" << std::endl;
 #endif
- return DB_FAILED;
+ return DB_QUIT;
 }
