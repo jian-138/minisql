@@ -23,7 +23,12 @@ using KeyType = std::string;
 using ValType = int32_t;
 
 /**
- * TODO: Student Implement
+ * A simplified logical log record used by the recovery unit test.
+ *
+ * The log forms one global LSN order and one per-transaction backward chain via
+ * prev_lsn_. Data changes are represented as key/value before-images and
+ * after-images, which lets RecoveryManager redo committed effects and undo
+ * loser transactions without touching table pages.
  */
 struct LogRec {
     LogRec() = default;
@@ -47,9 +52,6 @@ lsn_t LogRec::next_lsn_ = 0;
 
 typedef std::shared_ptr<LogRec> LogRecPtr;
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateInsertLog(txn_id_t txn_id, KeyType ins_key, ValType ins_val) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kInsert;
@@ -58,13 +60,11 @@ static LogRecPtr CreateInsertLog(txn_id_t txn_id, KeyType ins_key, ValType ins_v
     log->prev_lsn_ = LogRec::prev_lsn_map_.count(txn_id) ? LogRec::prev_lsn_map_[txn_id] : INVALID_LSN;
     log->new_key_ = std::move(ins_key);
     log->new_val_ = ins_val;
+    // Link this record to the previous record of the same transaction.
     LogRec::prev_lsn_map_[txn_id] = log->lsn_;
     return log;
 }
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateDeleteLog(txn_id_t txn_id, KeyType del_key, ValType del_val) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kDelete;
@@ -77,9 +77,6 @@ static LogRecPtr CreateDeleteLog(txn_id_t txn_id, KeyType del_key, ValType del_v
     return log;
 }
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateUpdateLog(txn_id_t txn_id, KeyType old_key, ValType old_val, KeyType new_key, ValType new_val) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kUpdate;
@@ -94,9 +91,6 @@ static LogRecPtr CreateUpdateLog(txn_id_t txn_id, KeyType old_key, ValType old_v
     return log;
 }
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateBeginLog(txn_id_t txn_id) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kBegin;
@@ -107,9 +101,6 @@ static LogRecPtr CreateBeginLog(txn_id_t txn_id) {
     return log;
 }
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateCommitLog(txn_id_t txn_id) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kCommit;
@@ -120,9 +111,6 @@ static LogRecPtr CreateCommitLog(txn_id_t txn_id) {
     return log;
 }
 
-/**
- * TODO: Student Implement
- */
 static LogRecPtr CreateAbortLog(txn_id_t txn_id) {
     auto log = std::make_shared<LogRec>();
     log->type_ = LogRecType::kAbort;

@@ -1,55 +1,64 @@
 # MiniSQL
 
+一个基于 C++ 实现的轻量级 MiniSQL 数据库系统，支持 SQL 解析执行、表与索引管理、B+ 树索引、缓冲池、磁盘页存储及持久化恢复。
 
-本框架参考CMU-15445 BusTub框架进行改写，在保留了缓冲池、索引、记录模块的一些核心设计理念的基础上，做了一些修改和扩展，使之兼容于原MiniSQL实验指导的要求。
-以下列出了改动/扩展较大的几个地方：
-- 对Disk Manager模块进行改动，扩展了位图页、磁盘文件元数据页用于支持持久化数据页分配回收状态；
-- 在Record Manager, Index Manager, Catalog Manager等模块中，通过对内存对象的序列化和反序列化来持久化数据；
-- 对Record Manager层的一些数据结构（`Row`、`Field`、`Schema`、`Column`等）和实现进行重构；
-- 对Catalog Manager层进行重构，支持持久化并为Executor层提供接口调用;
-- 扩展了Parser层，Parser层支持输出语法树供Executor层调用；
+## 功能概览
 
-此外还涉及到很多零碎的改动，包括源代码中部分模块代码的调整，测试代码的修改，性能上的优化等，在此不做赘述。
+- SQL 命令：`create/drop database`、`use`、`show databases/tables/indexes`、`create/drop table`、`create/drop index`、`insert`、`select`、`update`、`delete`、`execfile`、`quit`
+- 存储引擎：页式磁盘管理、Bitmap 页分配、Buffer Pool、LRU 替换、脏页刷盘
+- 记录管理：`Column`、`Schema`、`Field`、`Row` 序列化，`TableHeap`、`TablePage`、`TableIterator`
+- 索引管理：磁盘页级 B+ 树、根页持久化、点查、范围迭代、索引与表数据一致性维护
+- Catalog：表和索引元信息持久化，支持重启后恢复元信息
+- 并发与恢复：Record 级 S/X 锁、锁升级、等待图死锁检测，简化 redo/undo 恢复模型
 
+## 构建与运行
 
-注意：为了避免代码抄袭，请不要将自己的代码发布到任何公共平台中。
+推荐在 Linux / WSL Ubuntu 环境下构建：
 
-### 编译&开发环境
-- Apple clang version: 11.0+ (MacOS)，使用`gcc --version`和`g++ --version`查看
-- gcc & g++ : 8.0+ (Linux)，使用`gcc --version`和`g++ --version`查看
-- cmake: 3.20+ (Both)，使用`cmake --version`查看
-- gdb: 7.0+ (Optional)，使用`gdb --version`查看
-- flex & bison (暂时不需要安装，但如果需要对SQL编译器的语法进行修改，需要安装）
-- llvm-symbolizer (暂时不需要安装)
-    - in mac os `brew install llvm`, then set path and env variables.
-    - in centos `yum install devtoolset-8-libasan-devel libasan`
-    - https://www.jetbrains.com/help/clion/google-sanitizers.html#AsanChapter
-    - https://www.jianshu.com/p/e4cbcd764783
-
-### 构建
-#### Windows
-目前该代码暂不支持在Windows平台上的编译。但在Win10及以上的系统中，可以通过安装WSL（Windows的Linux子系统）来进行
-开发和构建。WSL请选择Ubuntu子系统（推荐Ubuntu20及以上）。如果你使用Clion作为IDE，可以在Clion中配置WSL从而进行调试，具体请参考
-[Clion with WSL](https://blog.jetbrains.com/clion/2018/01/clion-and-linux-toolchain-on-windows-are-now-friends/)
-
-#### MacOS & Linux & WSL
-基本构建命令
 ```bash
-mkdir build
-cd build
+mkdir -p build-wsl
+cd build-wsl
 cmake ..
-make -j
+make -j2
 ```
-若不涉及到`CMakeLists`相关文件的变动且没有新增或删除`.cpp`代码（通俗来说，就是只是对现有代码做了修改）
-则无需重新执行`cmake..`命令，直接执行`make -j`编译即可。
 
-默认以`debug`模式进行编译，如果你需要使用`release`模式进行编译：
+运行全部官方测试：
+
 ```bash
-cmake -DCMAKE_BUILD_TYPE=Release ..
+cd build-wsl/test
+./minisql_test
 ```
 
-### 测试
-在构建后，默认会在`build/test`目录下生成`minisql_test`的可执行文件，通过`./minisql_test`即可运行所有测试。
+运行主程序：
 
-如果需要运行单个测试，例如，想要运行`lru_replacer_test.cpp`对应的测试文件，可以通过`make lru_replacer_test`
-命令进行构建。
+```bash
+cd ..
+./build-wsl/bin/main
+```
+
+运行 SQL 验证脚本：
+
+```bash
+./build-wsl/bin/main < scripts/sql/verify_phase1.sql
+./build-wsl/bin/main < scripts/sql/verify_phase2.sql
+./build-wsl/bin/main < scripts/sql/verify_execfile_driver.sql
+```
+
+## 文档
+
+- [运行指南与功能验证](docs/RUN_AND_VERIFY.md)
+- [LockManager 与 RecoveryManager 原理说明](docs/LOCK_RECOVERY_PRINCIPLES.md)
+- [项目结构与文件说明](docs/PROJECT_STRUCTURE.md)
+
+## 项目结构
+
+```text
+.
+├── docs/          文档
+├── scripts/sql/   SQL 验证脚本
+├── src/           MiniSQL 源码
+├── test/          GoogleTest 测试
+└── thirdparty/    googletest 与 glog 第三方依赖
+```
+
+构建产物、运行数据库文件和语法树调试输出已在 `.gitignore` 中忽略。

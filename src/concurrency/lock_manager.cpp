@@ -11,10 +11,8 @@
 
 void LockManager::SetTxnMgr(TxnManager *txn_mgr) { txn_mgr_ = txn_mgr; }
 
-/**
- * TODO: Student Implement
- */
 bool LockManager::LockShared(Txn *txn, const RowId &rid) {
+    // READ_UNCOMMITTED cannot acquire shared locks; reads are allowed to bypass locking.
     if (txn->GetIsolationLevel() == IsolationLevel::kReadUncommitted) {
         txn->SetState(TxnState::kAborted);
         throw TxnAbortException(txn->GetTxnId(), AbortReason::kLockSharedOnReadUncommitted);
@@ -27,8 +25,14 @@ bool LockManager::LockShared(Txn *txn, const RowId &rid) {
     }
     queue.EmplaceLockRequest(txn->GetTxnId(), LockMode::kShared);
     auto iter = queue.GetLockRequestIter(txn->GetTxnId());
+    // A shared lock is blocked by an active writer or by a pending upgrade. The
+    // upgrade flag prevents new readers from starving a transaction that is
+    // trying to promote its S lock to X.
     while (queue.is_writing_ || queue.is_upgrading_) {
         CheckAbort(txn, queue);
+        // Record temporary waits-for edges from this blocked transaction to all
+        // current holders. The background detector also rebuilds these edges
+        // periodically, but keeping them here makes GetEdgeList useful in tests.
         for (const auto &request : queue.req_list_) {
             if (request.txn_id_ != txn->GetTxnId() && request.granted_ != LockMode::kNone) {
                 AddEdge(txn->GetTxnId(), request.txn_id_);
@@ -44,9 +48,6 @@ bool LockManager::LockShared(Txn *txn, const RowId &rid) {
     return true;
 }
 
-/**
- * TODO: Student Implement
- */
 bool LockManager::LockExclusive(Txn *txn, const RowId &rid) {
     LockPrepare(txn, rid);
     std::unique_lock<std::mutex> lock(latch_);
@@ -56,6 +57,7 @@ bool LockManager::LockExclusive(Txn *txn, const RowId &rid) {
     }
     queue.EmplaceLockRequest(txn->GetTxnId(), LockMode::kExclusive);
     auto iter = queue.GetLockRequestIter(txn->GetTxnId());
+    // X locks require complete ownership of the RID: no writer and no readers.
     while (queue.is_writing_ || queue.sharing_cnt_ > 0) {
         CheckAbort(txn, queue);
         for (const auto &request : queue.req_list_) {
@@ -73,13 +75,13 @@ bool LockManager::LockExclusive(Txn *txn, const RowId &rid) {
     return true;
 }
 
-/**
- * TODO: Student Implement
- */
 bool LockManager::LockUpgrade(Txn *txn, const RowId &rid) {
     LockPrepare(txn, rid);
     std::unique_lock<std::mutex> lock(latch_);
     auto &queue = lock_table_[rid];
+    // Only one transaction may upgrade on a RID. If two readers both wait for
+    // each other to release S locks, neither can make progress, so the second
+    // upgrader is aborted immediately.
     if (queue.is_upgrading_) {
         txn->SetState(TxnState::kAborted);
         throw TxnAbortException(txn->GetTxnId(), AbortReason::kUpgradeConflict);
@@ -98,6 +100,7 @@ bool LockManager::LockUpgrade(Txn *txn, const RowId &rid) {
     queue.sharing_cnt_--;
     txn->GetSharedLockSet().erase(rid);
 
+    // After removing our own S lock, wait for every other holder to leave.
     while (queue.is_writing_ || queue.sharing_cnt_ > 0) {
         CheckAbort(txn, queue);
         for (const auto &request : queue.req_list_) {
@@ -116,9 +119,6 @@ bool LockManager::LockUpgrade(Txn *txn, const RowId &rid) {
     return true;
 }
 
-/**
- * TODO: Student Implement
- */
 bool LockManager::Unlock(Txn *txn, const RowId &rid) {
     std::unique_lock<std::mutex> lock(latch_);
     auto table_iter = lock_table_.find(rid);
@@ -141,6 +141,8 @@ bool LockManager::Unlock(Txn *txn, const RowId &rid) {
         queue.is_upgrading_ = false;
     }
     queue.EraseLockRequest(txn->GetTxnId());
+    // Under repeatable read, releasing the first lock moves the transaction into
+    // the shrinking phase; 2PL then forbids taking any new lock.
     if (txn->GetState() == TxnState::kGrowing && txn->GetIsolationLevel() == IsolationLevel::kRepeatedRead) {
         txn->SetState(TxnState::kShrinking);
     }
@@ -149,10 +151,8 @@ bool LockManager::Unlock(Txn *txn, const RowId &rid) {
     return true;
 }
 
-/**
- * TODO: Student Implement
- */
 void LockManager::LockPrepare(Txn *txn, const RowId &rid) {
+    // Centralized pre-check for all lock acquisition APIs.
     if (txn->GetState() == TxnState::kAborted) {
         throw TxnAbortException(txn->GetTxnId(), AbortReason::kDeadlock);
     }
@@ -162,13 +162,12 @@ void LockManager::LockPrepare(Txn *txn, const RowId &rid) {
     }
 }
 
-/**
- * TODO: Student Implement
- */
 void LockManager::CheckAbort(Txn *txn, LockManager::LockRequestQueue &req_queue) {
     if (txn->GetState() != TxnState::kAborted) {
         return;
     }
+    // The deadlock detector marks the victim aborted and wakes waiters. The
+    // victim removes its pending request here before throwing to the caller.
     req_queue.EraseLockRequest(txn->GetTxnId());
     req_queue.is_upgrading_ = false;
     waits_for_[txn->GetTxnId()].clear();
@@ -176,16 +175,10 @@ void LockManager::CheckAbort(Txn *txn, LockManager::LockRequestQueue &req_queue)
     throw TxnAbortException(txn->GetTxnId(), AbortReason::kDeadlock);
 }
 
-/**
- * TODO: Student Implement
- */
 void LockManager::AddEdge(txn_id_t t1, txn_id_t t2) {
     waits_for_[t1].insert(t2);
 }
 
-/**
- * TODO: Student Implement
- */
 void LockManager::RemoveEdge(txn_id_t t1, txn_id_t t2) {
     auto iter = waits_for_.find(t1);
     if (iter == waits_for_.end()) {
@@ -197,9 +190,6 @@ void LockManager::RemoveEdge(txn_id_t t1, txn_id_t t2) {
     }
 }
 
-/**
- * TODO: Student Implement
- */
 bool LockManager::HasCycle(txn_id_t &newest_tid_in_cycle) {
     newest_tid_in_cycle = INVALID_TXN_ID;
     std::set<txn_id_t> nodes;
@@ -213,6 +203,10 @@ bool LockManager::HasCycle(txn_id_t &newest_tid_in_cycle) {
     std::unordered_set<txn_id_t> visited;
     std::unordered_set<txn_id_t> in_stack;
     std::vector<txn_id_t> path;
+    // DFS over the waits-for graph. When an edge points to a node already in
+    // the recursion stack, the stack segment is one deadlock cycle. The victim
+    // policy used by the tests is to abort the youngest transaction, represented
+    // by the largest transaction id in that cycle.
     std::function<bool(txn_id_t)> dfs = [&](txn_id_t node) {
         visited.insert(node);
         in_stack.insert(node);
@@ -245,6 +239,8 @@ bool LockManager::HasCycle(txn_id_t &newest_tid_in_cycle) {
 }
 
 void LockManager::DeleteNode(txn_id_t txn_id) {
+    // Remove the node and every incoming edge so later cycle checks see a graph
+    // consistent with the victim/finished transaction no longer participating.
     waits_for_.erase(txn_id);
     for (auto &edge : waits_for_) {
         edge.second.erase(txn_id);
@@ -272,13 +268,12 @@ void LockManager::DeleteNode(txn_id_t txn_id) {
     }
 }
 
-/**
- * TODO: Student Implement
- */
 void LockManager::RunCycleDetection() {
     while (enable_cycle_detection_) {
         std::this_thread::sleep_for(cycle_detection_interval_);
         std::unique_lock<std::mutex> lock(latch_);
+        // Rebuild the waits-for graph from the source of truth: every blocked
+        // request waits for all currently granted holders on the same RID.
         waits_for_.clear();
         for (const auto &table_item : lock_table_) {
             const auto &queue = table_item.second;
@@ -294,6 +289,8 @@ void LockManager::RunCycleDetection() {
             }
         }
         txn_id_t victim = INVALID_TXN_ID;
+        // There may be multiple independent cycles. Keep removing the youngest
+        // transaction from each detected cycle before sleeping again.
         while (HasCycle(victim)) {
             auto *txn = txn_mgr_ == nullptr ? nullptr : txn_mgr_->GetTransaction(victim);
             if (txn != nullptr) {
@@ -308,9 +305,6 @@ void LockManager::RunCycleDetection() {
     }
 }
 
-/**
- * TODO: Student Implement
- */
 std::vector<std::pair<txn_id_t, txn_id_t>> LockManager::GetEdgeList() {
     std::vector<std::pair<txn_id_t, txn_id_t>> result;
     for (const auto &edge : waits_for_) {

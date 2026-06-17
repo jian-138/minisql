@@ -1,5 +1,12 @@
 CMAKE_MINIMUM_REQUIRED(VERSION 3.16)
 
+# CMake 4 removes compatibility with very old cmake_minimum_required values.
+# The bundled googletest/glog versions still declare such values, so keep them
+# buildable without requiring users to pass this variable manually.
+if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
+    SET(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 # Suppress cmake policy warning
 if (APPLE)
     SET(CMAKE_MACOSX_RPATH 0)

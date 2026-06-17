@@ -20,7 +20,12 @@ class Txn;
 class TxnManager;
 
 /**
- * LockManager handles transactions asking for locks on records
+ * LockManager handles record-level two-phase locking.
+ *
+ * The manager keeps one request queue per RowId. Granted requests describe the
+ * current lock holders, while requests with granted_ == kNone are blocked and
+ * wait on the queue condition variable. A separate waits-for graph is rebuilt by
+ * the deadlock detector from these queues.
  */
 class LockManager {
 public:
@@ -82,12 +87,12 @@ public:
         // for notify blocked txn on this rid.
         std::condition_variable cv_{};
 
-        // A boolean flag indicating whether there's an exclusive write lock currently held.
+        // True when an exclusive lock is currently granted on this RID.
         bool is_writing_{false};
-        // A boolean flag indicating whether a lock upgrade is in progress.
+        // True while one transaction is converting S -> X; blocks new readers to avoid upgrade starvation.
         bool is_upgrading_{false};
 
-        // An integer count of the number of transactions holding shared locks.
+        // Number of transactions currently holding granted shared locks.
         int32_t sharing_cnt_{0};
     };
 
