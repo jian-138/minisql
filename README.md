@@ -47,6 +47,8 @@ cd ..
 ## 文档
 
 - [运行指南与功能验证](docs/RUN_AND_VERIFY.md)
+- [中文运行指南与功能验证](docs/MiniSQL运行指南与功能验证.md)
+- [MiniSQL 模块详细要求与实现记录](docs/MiniSQL模块详细要求.md)
 - [LockManager 与 RecoveryManager 原理说明](docs/LOCK_RECOVERY_PRINCIPLES.md)
 - [项目结构与文件说明](docs/PROJECT_STRUCTURE.md)
 

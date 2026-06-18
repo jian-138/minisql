@@ -11,8 +11,6 @@
 | `LICENSE` | 项目许可文件。 |
 | `.clang-format` | C/C++ 代码格式化规则。 |
 | `.gitignore` | 忽略构建目录、运行数据库、IDE 文件和语法树调试输出。 |
-| `clean.sh` | 简单清理脚本。 |
-| `reformat.sh` | 调用 clang-format 的格式化脚本。 |
 
 ## docs/
 
@@ -21,6 +19,8 @@
 | `RUN_AND_VERIFY.md` | 构建、运行、测试和 SQL 验证指南。 |
 | `LOCK_RECOVERY_PRINCIPLES.md` | LockManager 与 RecoveryManager 的详细原理说明。 |
 | `PROJECT_STRUCTURE.md` | 当前文档，说明项目目录和文件职责。 |
+| `MiniSQL运行指南与功能验证.md` | 中文验收运行指南，包含功能命令、验证结果、100000 条数据证明和更新/删除流程。 |
+| `MiniSQL模块详细要求.md` | 中文模块要求与项目实现记录，覆盖各模块职责、实现方式、测试和答辩要点。 |
 
 ## scripts/sql/
 
